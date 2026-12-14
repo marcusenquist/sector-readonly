@@ -50,7 +50,7 @@ def build_data_schema(default_email: str = "") -> vol.Schema:
 class SectorAlarmConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Sector Alarm."""
 
-    VERSION = 1
+    VERSION = 2
 
     def __init__(self):
         self._email: str | None

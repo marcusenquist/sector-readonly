@@ -30,6 +30,7 @@ async def async_setup_entry(
     coordinators: list[SectorDeviceDataUpdateCoordinator] = entry.runtime_data[
         RUNTIME_DATA.DEVICE_COORDINATORS
     ]
+    seen_unique_ids: set[str] = set()
 
     for coordinator in coordinators:
         grouped_events = coordinator.get_processed_events()
@@ -41,22 +42,10 @@ async def async_setup_entry(
                 )
                 continue
 
-            device_name = device_info["name"]
-            device_model = device_info["model"]
-
-            _LOGGER.debug(
-                "SECTOR_EVENT: Creating event entity"
-            )
-
-            # Define unique entity ID for each device, regardless of event type
             entity_unique_id = f"{device_serial}_event"
-
-            # Check if the entity already exists by unique ID
-            if hass.states.get(f"event.{entity_unique_id}"):
-                _LOGGER.debug(
-                    "SECTOR_EVENT: Existing event entity found; skipping"
-                )
+            if entity_unique_id in seen_unique_ids:
                 continue
+            seen_unique_ids.add(entity_unique_id)
 
             # Create a single entity to handle multiple event types for the device
             entity = SectorAlarmEvent(coordinator, device_serial, device_info)
@@ -87,7 +76,7 @@ class SectorAlarmEvent(
         self._device_name = device_info["name"]
         self._device_model = device_info["model"]
         self._events = []  # Store all events
-        self._attr_unique_id = f"{self._device_name}_event"
+        self._attr_unique_id = f"{self._serial_no}_event"
         self._attr_name = f"{self._device_name} Event Log"
         self._last_event_type = None
         self._last_formatted_event = None
@@ -96,7 +85,7 @@ class SectorAlarmEvent(
     @property
     def event_types(self):
         """Return the list of event types this entity can handle."""
-        return ["lock", "unlock", "lock_failed"]
+        return ["lock", "unlock"]
 
     @callback
     def _async_handle_event(self):

@@ -173,30 +173,32 @@ def fetch_auth_endpoint(type: AuthEndpointType) -> AuthEndpoint:
     raise NotImplementedError(f"Unsupported endpoint type {type}")
 
 
-# Sector uses POST for some read operations. Keep those paths explicitly allowed;
-# authentication is performed separately by AsyncTokenProvider.
+# This is a security allowlist, independent of DATA_ENDPOINTS. Adding a data
+# endpoint must never implicitly make it callable by the API client.
 READ_ONLY_POST_PATHS = frozenset(
     {
-        urlsplit(endpoint._uri).path
-        for endpoint in DATA_ENDPOINTS
-        if endpoint.method() == "POST"
+        "/api/housecheck/doorsandwindows",
+        "/api/v2/housecheck/temperatures",
+        "/api/v2/housecheck/leakagedetectors",
+        "/api/v2/housecheck/smokedetectors",
+        "/api/camera/GetCameraImage",
     }
-    | {"/api/camera/GetCameraImage"}
 )
 READ_ONLY_GET_PATHS = frozenset(
     {
-        urlsplit(endpoint._uri).path
-        for endpoint in DATA_ENDPOINTS
-        if endpoint.method() == "GET"
-        and "{" not in urlsplit(endpoint._uri).path
+        "/api/v2/panel/logs",
+        "/api/panel/GetPanelStatus",
+        "/api/panel/GetSmartplugStatus",
+        "/api/panel/GetLockStatus",
+        "/api/Panel/GetTemperatures",
+        "/api/account/GetPanelList",
+        "/api/Panel/GetPanel",
     }
-    | {"/api/account/GetPanelList", "/api/Panel/GetPanel"}
 )
-READ_ONLY_GET_SINGLE_SEGMENT_PREFIXES = frozenset(
+READ_ONLY_GET_PATH_TEMPLATES = frozenset(
     {
-        urlsplit(endpoint._uri).path.split("{", 1)[0]
-        for endpoint in DATA_ENDPOINTS
-        if endpoint.method() == "GET" and "{" in urlsplit(endpoint._uri).path
+        "/api/v2/housecheck/cameras/{panelId}",
+        "/api/housecheck/panels/{panelId}/humidity",
     }
 )
 
@@ -218,10 +220,18 @@ def is_read_only_get_url(url: str) -> bool:
         return False
     if parsed.path in READ_ONLY_GET_PATHS:
         return True
-    for prefix in READ_ONLY_GET_SINGLE_SEGMENT_PREFIXES:
-        if not parsed.path.startswith(prefix):
+    actual_segments = parsed.path.split("/")
+    for template in READ_ONLY_GET_PATH_TEMPLATES:
+        template_segments = template.split("/")
+        if len(actual_segments) != len(template_segments):
             continue
-        segment = unquote(parsed.path[len(prefix) :])
-        if segment and "/" not in segment:
+        for actual, expected in zip(actual_segments, template_segments, strict=True):
+            if expected == "{panelId}":
+                decoded_segment = unquote(actual)
+                if not decoded_segment or "/" in decoded_segment:
+                    break
+            elif actual != expected:
+                break
+        else:
             return True
     return False

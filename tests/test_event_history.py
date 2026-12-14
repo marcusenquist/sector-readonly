@@ -273,7 +273,15 @@ async def test_event_entities_are_created_at_startup_from_device_registry(
     registry = DeviceRegistry()
     registry.register_device(
         {
-            "serial_no": "LOCK",
+            "serial_no": "LOCK_A",
+            "name": "Front door",
+            "model": "Smart Lock",
+            "entities": {},
+        }
+    )
+    registry.register_device(
+        {
+            "serial_no": "LOCK_B",
             "name": "Front door",
             "model": "Smart Lock",
             "entities": {},
@@ -282,7 +290,8 @@ async def test_event_entities_are_created_at_startup_from_device_registry(
     coordinator = Mock(spec=SectorDeviceDataUpdateCoordinator)
     coordinator.data = {"device_registry": registry, "logs": {}}
     coordinator.get_processed_events.return_value = {
-        "LOCK": {"unlock": [{"time": "2026-01-01T10:00:00+00:00"}]}
+        "LOCK_A": {"unlock": [{"time": "2026-01-01T10:00:00+00:00"}]},
+        "LOCK_B": {"lock": [{"time": "2026-01-01T10:01:00+00:00"}]},
     }
     coordinator.get_device_info.side_effect = lambda serial: (
         SectorDeviceDataUpdateCoordinator.get_device_info(coordinator, serial)
@@ -293,9 +302,12 @@ async def test_event_entities_are_created_at_startup_from_device_registry(
 
     await async_setup_event_entry(hass, entry, entities.extend)
 
-    assert len(entities) == 1
-    assert entities[0].name == "Front door Event Log"
-    assert entities[0].unique_id == "Front door_event"
+    assert len(entities) == 2
+    assert {entity.name for entity in entities} == {"Front door Event Log"}
+    assert {entity.unique_id for entity in entities} == {
+        "LOCK_A_event",
+        "LOCK_B_event",
+    }
 
 
 async def test_event_setup_skips_missing_device_information(hass: HomeAssistant) -> None:
@@ -330,7 +342,8 @@ def test_event_platform_reads_normalized_processor_keys() -> None:
         }
     ]
 
-    assert event.unique_id == "Front door_event"
+    assert event.unique_id == "LOCK_event"
+    assert event.event_types == ["lock", "unlock"]
     assert event.extra_state_attributes == {
         "time": "2026-01-01T00:00:00+00:00",
         "formatted_event": "Unlock event",

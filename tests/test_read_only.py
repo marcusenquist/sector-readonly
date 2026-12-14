@@ -5,14 +5,18 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
+from custom_components.sector import endpoints as sector_endpoints
 from custom_components.sector.client import ApiError, SectorAlarmAPI
 from custom_components.sector.const import PLATFORMS, RUNTIME_DATA
 from custom_components.sector.coordinator import DeviceRegistry
 from custom_components.sector.endpoints import (
     API_URL,
     AUTH_ENDPOINTS,
+    DATA_ENDPOINTS as ENDPOINTS_DATA,
     DATA_ENDPOINTS,
     READ_ONLY_POST_PATHS,
+    DataEndpoint,
+    DataEndpointType,
     is_read_only_get_url,
     is_read_only_post_url,
 )
@@ -93,6 +97,48 @@ def test_only_allowlisted_read_gets_are_permitted() -> None:
         f"{API_URL}/api/v2/housecheck/cameras/PANEL/extra"
     )
     assert not is_read_only_get_url("https://example.com/api/account/GetPanelList")
+
+
+def test_humidity_and_camera_get_paths_match_only_their_exact_templates() -> None:
+    assert is_read_only_get_url(
+        f"{API_URL}/api/housecheck/panels/PANEL_ID/humidity"
+    )
+    assert is_read_only_get_url(
+        f"{API_URL}/api/v2/housecheck/cameras/PANEL_ID"
+    )
+    for path in (
+        "/api/housecheck/panels/PANEL_ID/humidity/extra",
+        "/api/housecheck/panels/PANEL_ID/other",
+        "/api/housecheck/panels//humidity",
+        "/api/housecheck/panels/PANEL_ID/humidity/PANEL_ID",
+        "/api/v2/housecheck/cameras/PANEL_ID/extra",
+        "/api/v2/housecheck/cameras/",
+    ):
+        assert not is_read_only_get_url(f"{API_URL}{path}")
+
+
+async def test_unapproved_post_endpoint_is_not_implicitly_allowlisted(
+    monkeypatch,
+) -> None:
+    new_endpoint = DataEndpoint(
+        type=DataEndpointType.DOOR_AND_WINDOW,
+        method="POST",
+        uri=f"{API_URL}/api/v2/housecheck/newdata",
+    )
+    monkeypatch.setattr(
+        "custom_components.sector.endpoints.DATA_ENDPOINTS",
+        ENDPOINTS_DATA | {new_endpoint},
+    )
+
+    assert new_endpoint in sector_endpoints.DATA_ENDPOINTS
+    assert not is_read_only_post_url(new_endpoint.uri("PANEL"))
+
+    session = Mock()
+    session.post = AsyncMock()
+    api = SectorAlarmAPI(session, "PANEL", Mock())
+    with pytest.raises(ApiError, match="not allowlisted"):
+        await api._post(new_endpoint.uri("PANEL"), {"PanelId": "PANEL"})
+    session.post.assert_not_called()
 
 
 @pytest.mark.parametrize(

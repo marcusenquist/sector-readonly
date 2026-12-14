@@ -6,13 +6,15 @@ import logging
 from datetime import timedelta
 
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from custom_components.sector.endpoints import DataEndpointType
 
 from .client import AsyncTokenProvider, SectorAlarmAPI
-from .const import CONF_PANEL_ID, PLATFORMS, RUNTIME_DATA
+from .const import CONF_PANEL_ID, DOMAIN, PLATFORMS, RUNTIME_DATA
 from .coordinator import (
     DeviceRegistry,
     SectorAlarmConfigEntry,
@@ -21,6 +23,67 @@ from .coordinator import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+async def async_migrate_entry(
+    hass: HomeAssistant, entry: SectorAlarmConfigEntry
+) -> bool:
+    """Migrate old name-based event IDs to serial-based IDs."""
+    if entry.version == 2:
+        return True
+    if entry.version != 1:
+        return False
+
+    entity_registry = er.async_get(hass)
+    device_registry = dr.async_get(hass)
+
+    @callback
+    def migrate_event_unique_id(
+        entity_entry: er.RegistryEntry,
+    ) -> dict[str, str] | None:
+        """Return a safe unique ID update for a Sector event entity."""
+        if entity_entry.domain != "event" or entity_entry.platform != DOMAIN:
+            return None
+        if not entity_entry.unique_id.endswith("_event") or not entity_entry.device_id:
+            return None
+
+        device = device_registry.async_get(entity_entry.device_id)
+        if device is None:
+            return None
+
+        sector_identifiers = {
+            identifier
+            for identifier_domain, identifier in device.identifiers
+            if identifier_domain == DOMAIN
+        }
+        if len(sector_identifiers) != 1:
+            _LOGGER.warning(
+                "Skipping event entity ID migration because its device mapping is ambiguous"
+            )
+            return None
+
+        serial = next(iter(sector_identifiers))
+        if not isinstance(serial, str) or not serial:
+            return None
+
+        new_unique_id = f"{serial}_event"
+        if new_unique_id == entity_entry.unique_id:
+            return None
+
+        conflicting_entity_id = entity_registry.async_get_entity_id(
+            "event", DOMAIN, new_unique_id
+        )
+        if conflicting_entity_id is not None:
+            _LOGGER.warning(
+                "Skipping event entity ID migration because the target ID is already registered"
+            )
+            return None
+
+        return {"new_unique_id": new_unique_id}
+
+    await er.async_migrate_entries(hass, entry.entry_id, migrate_event_unique_id)
+    hass.config_entries.async_update_entry(entry, version=2)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: SectorAlarmConfigEntry) -> bool:
