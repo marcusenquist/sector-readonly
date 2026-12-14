@@ -35,17 +35,6 @@ jobs:
         run: |
           python -m unittest sector_api_faker.tests -v
 
-  hacs:
-    runs-on: ubuntu-latest
-    name: HACS validation
-    steps:
-      - uses: actions/checkout@v7.0.1
-
-      - name: HACS validation
-        uses: hacs/action@main
-        with:
-          category: integration
-
   hassfest:
     runs-on: ubuntu-latest
     name: Hassfest validation
@@ -64,15 +53,5 @@ jobs:
         uses: actions/checkout@v7.0.1
       - name: 🚀 Run Label Syncer
         uses: micnncim/action-label-syncer@v1.3.0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  update_release_draft:
-    name: ✏️ Draft release
-    runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/master'
-    steps:
-      - name: 🚀 Run Release Drafter
-        uses: release-drafter/release-drafter@v7.11.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

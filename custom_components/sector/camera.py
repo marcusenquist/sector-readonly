@@ -50,9 +50,7 @@ async def async_setup_entry(
                         )
                     )
                     _LOGGER.debug(
-                        "Added camera entity with serial: %s and name: %s",
-                        serial_no,
-                        device_name,
+                        "Added camera entity"
                     )
 
     if entities:
@@ -81,17 +79,12 @@ class SectorAlarmCamera(
         )
         Camera.__init__(self)
         self._attr_unique_id = f"{self._serial_no}_camera"
-        _LOGGER.debug(
-            "SECTOR_CAMERA: Initialized camera entity for device %s",
-            self._attr_unique_id,
-        )
+        _LOGGER.debug("SECTOR_CAMERA: Initialized camera entity")
 
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
         """Return a still image response from the camera."""
-        _LOGGER.debug(
-            "SECTOR_CAMERA: Requesting image for device %s", self._attr_unique_id
-        )
+        _LOGGER.debug("SECTOR_CAMERA: Requesting image")
         image = await self.coordinator.sector_api.get_camera_image(self._serial_no)
         return image

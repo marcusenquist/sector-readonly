@@ -46,11 +46,7 @@ class SectorAlarmBaseEntity(CoordinatorEntity[_DataT]):
         self._device_name = device_name
         self._device_model = device_model
         self._entity_model = entity_model
-        _LOGGER.debug(
-            "Initialized entity %s with serial number: %s",
-            self.__class__.__name__,
-            serial_no,
-        )
+        _LOGGER.debug("Initialized entity %s", self.__class__.__name__)
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -60,13 +56,12 @@ class SectorAlarmBaseEntity(CoordinatorEntity[_DataT]):
             name=self._device_name,
             manufacturer="Sector Alarm",
             model=self._device_model,
-            serial_number=self._serial_no,
         )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return additional state attributes."""
-        return {"serial_number": self._serial_no}
+        return {}
 
     @property
     def available(self) -> bool:

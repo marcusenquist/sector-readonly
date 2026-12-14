@@ -7,11 +7,10 @@ from collections.abc import Mapping
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, OptionsFlowWithReload
+from homeassistant.config_entries import ConfigFlow
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
-    BooleanSelector,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
@@ -28,7 +27,7 @@ from .client import (
     LoginError,
     SectorAlarmAPI,
 )
-from .const import CONF_IGNORE_QUICK_ARM, CONF_PANEL_ID, DOMAIN
+from .const import CONF_PANEL_ID, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,14 +47,6 @@ def build_data_schema(default_email: str = "") -> vol.Schema:
     )
 
 
-def build_data_options_schema() -> vol.Schema:
-    return vol.Schema(
-        {
-            vol.Optional(CONF_IGNORE_QUICK_ARM, default=False): BooleanSelector(),
-        }
-    )
-
-
 class SectorAlarmConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Sector Alarm."""
 
@@ -64,12 +55,7 @@ class SectorAlarmConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self):
         self._email: str | None
         self._password: str | None
-        self._ignore_quick_arm: bool | None
         self._panel_ids: dict[str, str]
-
-    @staticmethod
-    def async_get_options_flow(config_entry: ConfigEntry):
-        return SectorAlarmOptionsFlow()
 
     async def async_step_reauth(self, entry_data: Mapping[str, Any]):
         """Handle re-authentication."""
@@ -85,16 +71,18 @@ class SectorAlarmConfigFlow(ConfigFlow, domain=DOMAIN):
             self._password = user_input[CONF_PASSWORD]
 
             client_session = async_get_clientsession(self.hass)
-            token_provider = AsyncTokenProvider(client_session, self._email, self._password)
+            token_provider = AsyncTokenProvider(
+                client_session, self._email, self._password
+            )
             try:
                 await token_provider.get_token()
             except LoginError:
                 errors["base"] = "authentication_failed"
             except AuthenticationError:
                 errors["base"] = "authentication_failed"
-            except Exception as e:
+            except Exception:
                 errors["base"] = "unknown_error"
-                _LOGGER.exception("Unexpected exception during authentication: %s", e)
+                _LOGGER.error("Unexpected exception during authentication")
             else:
                 self.async_update_reload_and_abort(entry, data_updates=user_input)
                 return self.async_abort(reason="reauth_successful")
@@ -114,16 +102,18 @@ class SectorAlarmConfigFlow(ConfigFlow, domain=DOMAIN):
             self._password = user_input[CONF_PASSWORD]
 
             client_session = async_get_clientsession(self.hass)
-            token_provider = AsyncTokenProvider(client_session, self._email, self._password)
+            token_provider = AsyncTokenProvider(
+                client_session, self._email, self._password
+            )
             try:
                 await token_provider.get_token()
             except LoginError:
                 errors["base"] = "authentication_failed"
             except AuthenticationError:
                 errors["base"] = "authentication_failed"
-            except Exception as e:
+            except Exception:
                 errors["base"] = "unknown_error"
-                _LOGGER.exception("Unexpected exception during authentication: %s", e)
+                _LOGGER.error("Unexpected exception during authentication")
             else:
                 self.hass.config_entries.async_update_entry(
                     entry,
@@ -148,8 +138,6 @@ class SectorAlarmConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             self._email = user_input[CONF_EMAIL]
             self._password = user_input[CONF_PASSWORD]
-            self._ignore_quick_arm = bool(user_input[CONF_IGNORE_QUICK_ARM])
-
             client_session = async_get_clientsession(self.hass)
             token_provider = AsyncTokenProvider(
                 client_session, self._email, self._password
@@ -160,16 +148,15 @@ class SectorAlarmConfigFlow(ConfigFlow, domain=DOMAIN):
                 response = await api.get_panel_list()
                 if not response.is_ok():
                     raise ApiError(
-                        f"Failed to retrieve panel information' (HTTP {response.response_code} - {response.response_data})"
+                        f"Failed to retrieve panel information (HTTP {response.response_code})"
                     )
                 if not response.is_json():
                     raise ApiError(
-                        f"Failed to retrieve panel information' (response data is not JSON '{response.response_data}')"
+                        "Failed to retrieve panel information (response was not JSON)"
                     )
 
                 panel_list: dict[str, str] = response.response_data
                 self._panel_ids = panel_list
-                _LOGGER.debug(f"panel_ids: {self._panel_ids}")
                 if not self._panel_ids:
                     errors["base"] = "no_panels_found"
                 elif len(self._panel_ids) == 1:
@@ -181,9 +168,6 @@ class SectorAlarmConfigFlow(ConfigFlow, domain=DOMAIN):
                             CONF_PASSWORD: self._password,
                             CONF_PANEL_ID: next(iter(self._panel_ids.keys())),
                         },
-                        options={
-                            CONF_IGNORE_QUICK_ARM: self._ignore_quick_arm,
-                        },
                     )
                 else:
                     # More than one panel_id, prompt user to select one
@@ -193,16 +177,15 @@ class SectorAlarmConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "authentication_failed"
             except AuthenticationError:
                 errors["base"] = "authentication_failed"
-            except Exception as e:
+            except Exception:
                 errors["base"] = "unknown_error"
-                _LOGGER.exception("Unexpected exception during authentication: %s", e)
+                _LOGGER.error("Unexpected exception during authentication")
 
         data_schema = build_data_schema()
-        data_schema_options = build_data_options_schema()
         return self.async_show_form(
             step_id="user",
             data_schema=self.add_suggested_values_to_schema(
-                data_schema.extend(data_schema_options.schema), user_input or {}
+                data_schema, user_input or {}
             ),
             errors=errors,
         )
@@ -217,9 +200,6 @@ class SectorAlarmConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_EMAIL: self._email,
                     CONF_PASSWORD: self._password,
                     CONF_PANEL_ID: user_input[CONF_PANEL_ID],
-                },
-                options={
-                    CONF_IGNORE_QUICK_ARM: self._ignore_quick_arm,
                 },
             )
 
@@ -239,21 +219,3 @@ class SectorAlarmConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
         return self.async_show_form(step_id="select_panel", data_schema=data_schema)
-
-
-class SectorAlarmOptionsFlow(OptionsFlowWithReload):
-    """Handle Sector options."""
-
-    async def async_step_init(self, user_input: dict[str, Any] | None = None):
-        """Manage Sector options."""
-
-        if user_input is not None:
-            return self.async_create_entry(data=user_input)
-
-        return self.async_show_form(
-            step_id="init",
-            data_schema=self.add_suggested_values_to_schema(
-                build_data_options_schema(),
-                self.config_entry.options,
-            ),
-        )

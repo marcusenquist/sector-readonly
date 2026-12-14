@@ -58,7 +58,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SectorAlarmConfigEntry) 
         panel_info_coordinator=panel_info_coordinator,
         device_registry=device_registry,
         coordinator_name="SectorDoorLockDeviceDataUpdateCoordinator",
-        optional_endpoints={DataEndpointType.LOCK_STATUS},
+        optional_endpoints={DataEndpointType.LOCK_STATUS, DataEndpointType.LOGS},
         update_interval=timedelta(seconds=60),
     )
     smart_plug_device_coordinator = SectorDeviceDataUpdateCoordinator(

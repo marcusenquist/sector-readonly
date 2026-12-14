@@ -52,6 +52,13 @@ class SectorAPIFakerTests(unittest.TestCase):
         self.server.server_close()
         self.thread.join()
 
+    def test_test_account_and_audit_user_are_synthetic(self) -> None:
+        self.assertTrue(TEST_USER.endswith("@example.test"))
+        self.assertTrue(TEST_PASSWORD.isdigit())
+        self.assertLessEqual(len(TEST_PASSWORD), 6)
+        self.server.state.update_alarm(3, "armed")
+        self.assertEqual(self.server.state.logs[0]["User"], "Faker User")
+
     def _request(
         self, method: str, path: str, body: dict[str, Any] | None = None
     ) -> Any:

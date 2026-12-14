@@ -27,6 +27,9 @@ from .entity import SectorAlarmBaseEntity
 _LOGGER = logging.getLogger(__name__)
 
 SENSOR_TYPES: tuple[SensorEntityDescription, ...] = (
+    SensorEntityDescription(key="alarm_status", name="Alarm status"),
+    SensorEntityDescription(key="lock_status", name="Lock status"),
+    SensorEntityDescription(key="plug_status", name="Smart plug status"),
     SensorEntityDescription(
         key="temperature",
         device_class=SensorDeviceClass.TEMPERATURE,
@@ -83,7 +86,8 @@ async def async_setup_entry(
                             )
                         )
                         _LOGGER.debug(
-                            "Added temperature sensor for device %s", serial_no
+                            "Added %s sensor",
+                            description.name or description.key,
                         )
 
     if entities:
@@ -114,8 +118,37 @@ class SectorAlarmSensor(
         self._attr_unique_id = f"{serial_no}_{entity_description.key}"
 
     @property
-    def native_value(self) -> float | None:
+    def native_value(self) -> float | str | None:
         """Return the sensor value."""
         entity = self.entity_data or {}
         sensors: dict[str, Any] = entity.get("sensors", {})
-        return sensors.get(self.entity_description.key)
+        value = sensors.get(self.entity_description.key)
+        if self.entity_description.key == "alarm_status":
+            return {
+                0: "unknown",
+                1: "disarmed",
+                2: "armed_home",
+                3: "armed_away",
+            }.get(value, "unknown")
+        return value
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose latest read-only alarm or lock event details."""
+        attributes = super().extra_state_attributes
+        entity = self.entity_data or {}
+        if self.entity_description.key == "alarm_status":
+            keys = ("changed_by", "changed_by_channel", "changed_by_time")
+        elif self.entity_description.key == "lock_status":
+            keys = (
+                "last_locked_by",
+                "last_locked_channel",
+                "last_locked_time",
+                "last_unlocked_by",
+                "last_unlocked_channel",
+                "last_unlocked_time",
+            )
+        else:
+            return attributes
+        attributes.update({key: entity.get(key) for key in keys})
+        return attributes

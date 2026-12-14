@@ -4,7 +4,6 @@ import copy
 import logging
 from datetime import datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from homeassistant.components.recorder import history
 from homeassistant.config_entries import ConfigEntry
@@ -13,12 +12,10 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.recorder import get_instance
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
-from homeassistant.util import slugify
 
 from .api_model import (
     HouseCheck,
     Lock,
-    LogRecords,
     PanelInfo,
     PanelStatus,
     SmartPlug,
@@ -148,11 +145,11 @@ class SectorPanelInfoDataUpdateCoordinator(SectorBaseDataUpdateCoordinator):
             response = await self.sector_api.get_panel_info()
             if not response.is_ok():
                 raise UpdateFailed(
-                    f"Failed to retrieve panel information for panel '{self.panel_id}' (HTTP {response.response_code} - {response.response_data})"
+                    f"Failed to retrieve panel information (HTTP {response.response_code})"
                 )
             if not response.is_json():
                 raise UpdateFailed(
-                    f"Failed to retrieve panel information for panel '{self.panel_id}' (response data is not JSON '{response.response_data}')"
+                    "Failed to retrieve panel information (response was not JSON)"
                 )
             panel_info: PanelInfo = response.response_data
             if panel_info is None:
@@ -255,11 +252,12 @@ class SectorDeviceDataUpdateCoordinator(SectorBaseDataUpdateCoordinator):
                 elif response.response_code == 400:
                     discard_list.append(endpoint_type)
                     _LOGGER.error(
-                        f"API Request for {endpoint_type} failed with HTTP BAD_REQUEST(400), this may indicate the API support is broken (ignoring API endpoint): data={response.response_data!s}"
+                        "API request for %s failed with HTTP BAD_REQUEST(400); ignoring endpoint",
+                        endpoint_type,
                     )
                 elif not response.is_ok() or not response.is_json():
                     raise UpdateFailed(
-                        f"Failed to fetch data from {endpoint_type}: due to API error: data={response.response_data!s}"
+                        f"Failed to fetch data from {endpoint_type} (HTTP {response.response_code})"
                     )
 
             for unsupported in discard_list:
@@ -273,10 +271,16 @@ class SectorDeviceDataUpdateCoordinator(SectorBaseDataUpdateCoordinator):
             devices = self._device_proccessor.process_devices(
                 panel_info, api_data, self._device_registry.fetch_devices()
             )
+            self._event_logs = await self._device_proccessor.process_event_logs(
+                api_data, devices
+            )
             for device in devices.values():
                 self._device_registry.register_device(device)
 
-            self.data = {"device_registry": self._device_registry, "logs": {}}
+            self.data = {
+                "device_registry": self._device_registry,
+                "logs": self._event_logs,
+            }
         except LoginError as error:
             raise ConfigEntryAuthFailed from error
         except AuthenticationError as error:
@@ -296,7 +300,6 @@ class SectorDeviceDataUpdateCoordinator(SectorBaseDataUpdateCoordinator):
             api_data: dict[
                 DataEndpointType, APIResponse
             ] = await self.sector_api.retrieve_all_data(self._data_endpoints)
-            _LOGGER.debug("API ALL DATA: %s", str(api_data))
 
             # Process devices
             devices = self._device_proccessor.process_devices(
@@ -348,7 +351,6 @@ class SectorDeviceDataUpdateCoordinator(SectorBaseDataUpdateCoordinator):
 
         if history_data.get(entity_id):
             latest_state = history_data[entity_id][-1]
-            _LOGGER.debug("SECTOR_EVENT: Latest known state: %s", latest_state)
             return datetime.fromisoformat(latest_state.last_changed.isoformat())
 
         return None
@@ -396,14 +398,17 @@ class _DeviceProcessor:
 
             if not endpoint_data.is_ok():
                 _LOGGER.warning(
-                    f"Unable to process data for category '{endpoint_type}' due to API error: data={endpoint_data!s}"
+                    "Unable to process data for category '%s' due to HTTP %s",
+                    endpoint_type,
+                    endpoint_data.response_code,
                 )
                 self._count_failed_entity(endpoint_type, devices)
                 continue
 
             if not endpoint_data.is_json():
                 _LOGGER.warning(
-                    f"Unable to process data for category '{endpoint_type}' due to unexpected response type: data={endpoint_data!s}"
+                    "Unable to process data for category '%s': response was not JSON",
+                    endpoint_type,
                 )
                 self._count_failed_entity(endpoint_type, devices)
                 continue
@@ -449,13 +454,18 @@ class _DeviceProcessor:
                 "online": panel_status_data.get("IsOnline"),
                 "alarm_status": panel_status_data.get("Status"),
             },
-            "panel_code_length": panel_info.get("PanelCodeLength", 0),
-            "panel_quick_arm": panel_info.get("QuickArmEnabled", False),
-            "panel_partial_arm": panel_info.get("CanPartialArm", False),
             "model": f"{endpoint_type.value}",
             "coordinator_name": self._coordinator_name,
             "last_updated": proccess_time.isoformat(),
         }
+
+        previous_device = devices.get(serial_no, {})
+        previous_entity = previous_device.get("entities", {}).get(
+            endpoint_type.value, {}
+        )
+        for key in ("changed_by", "changed_by_channel", "changed_by_time"):
+            if key in previous_entity:
+                entity[key] = previous_entity[key]
 
         devices[serial_no] = {
             "name": "Alarm Control Panel",
@@ -463,11 +473,7 @@ class _DeviceProcessor:
             "model": f"{endpoint_type.value}",
             "entities": {endpoint_type.value: entity},
         }
-        _LOGGER.debug(
-            "Processed alarm panel with Serial %s: %s",
-            serial_no,
-            entity,
-        )
+        _LOGGER.debug("Processed alarm panel status")
 
     def process_legacy_temperatures(
         self,
@@ -480,7 +486,7 @@ class _DeviceProcessor:
         for temp in temps_data:
             serial_no = temp.get("SerialNo") or temp.get("Serial")
             if not serial_no:
-                _LOGGER.warning("Temperature sensor is missing Serial: %s", temp)
+                _LOGGER.warning("Temperature sensor is missing its serial number")
                 continue
 
             entity = {
@@ -509,11 +515,7 @@ class _DeviceProcessor:
                 existing_device["entities"][endpoint_type.value] = entity
                 devices[serial_no] = existing_device
 
-            _LOGGER.debug(
-                "Processed temperature sensor with serial_no %s: %s",
-                serial_no,
-                entity,
-            )
+            _LOGGER.debug("Processed temperature sensor")
 
     def process_smart_plugs(
         self,
@@ -527,7 +529,7 @@ class _DeviceProcessor:
             serial_no = smart_plug.get("SerialNo") or smart_plug.get("Serial")
             plug_id = smart_plug.get("Id")
             if not serial_no or not plug_id:
-                _LOGGER.warning("Smart Plug is missing SerialNo or ID: %s", smart_plug)
+                _LOGGER.warning("Smart plug is missing its serial number or ID")
                 continue
 
             entity = {
@@ -555,7 +557,7 @@ class _DeviceProcessor:
                 existing_device["entities"][endpoint_type.value] = entity
                 devices[serial_no] = existing_device
 
-            _LOGGER.debug("Processed smart plug with Serial %s: %s", serial_no, entity)
+            _LOGGER.debug("Processed smart plug status")
 
     def process_locks(
         self,
@@ -569,7 +571,7 @@ class _DeviceProcessor:
         for lock in locks_data:
             serial_no = lock.get("SerialNo") or lock.get("Serial")
             if not serial_no:
-                _LOGGER.warning("Lock is missing Serial: %s", lock)
+                _LOGGER.warning("Lock is missing its serial number")
                 continue
 
             name = lock.get("Label")
@@ -582,11 +584,26 @@ class _DeviceProcessor:
                     "lock_status": lock_status,
                     **({"low_battery": low_battery} if low_battery is not None else {}),
                 },
-                "panel_code_length": panel_info.get("PanelCodeLength", 0),
                 "model": f"{endpoint_type.value}",
                 "coordinator_name": self._coordinator_name,
                 "last_updated": proccess_time.isoformat(),
             }
+
+            previous_entity = (
+                devices.get(serial_no, {})
+                .get("entities", {})
+                .get(endpoint_type.value, {})
+            )
+            for key in (
+                "last_locked_by",
+                "last_locked_channel",
+                "last_locked_time",
+                "last_unlocked_by",
+                "last_unlocked_channel",
+                "last_unlocked_time",
+            ):
+                if key in previous_entity:
+                    entity[key] = previous_entity[key]
 
             existing_device = devices.get(serial_no)
             if not existing_device or endpoint_type._is_device:
@@ -604,7 +621,7 @@ class _DeviceProcessor:
                 existing_device["entities"][endpoint_type.value] = entity
                 devices[serial_no] = existing_device
 
-            _LOGGER.debug("Processed lock with serial_no %s: %s", serial_no, entity)
+            _LOGGER.debug("Processed lock status")
 
     def process_housecheck_devices(
         self,
@@ -652,7 +669,7 @@ class _DeviceProcessor:
         )
 
         if serial_no is None:
-            _LOGGER.warning("Device data missing SerialNo/Serial: %s", device_data)
+            _LOGGER.warning("Device data is missing a serial number")
             return
 
         sensors = {}
@@ -719,11 +736,7 @@ class _DeviceProcessor:
             existing_device["entities"][endpoint_type.value] = entity
             devices[serial_no] = existing_device
 
-        _LOGGER.debug(
-            "Processed HouseCheck entity: category: %s, entity: %s",
-            endpoint_type,
-            entity,
-        )
+        _LOGGER.debug("Processed HouseCheck device for category %s", endpoint_type)
 
     def _create_synthetic_device_if_applicable(
         self,
@@ -764,182 +777,106 @@ class _DeviceProcessor:
         api_data: dict[DataEndpointType, APIResponse],
         devices: dict[str, Any],
     ) -> dict[str, Any]:
-        """Process event logs, associating them with the correct lock devices using LockName."""
-
-        endpoint_type = DataEndpointType.LOGS
-        if endpoint_type not in api_data:
+        """Update latest alarm and door event summaries from the Sector log."""
+        response = api_data.get(DataEndpointType.LOGS)
+        if response is None or not response.is_ok() or not response.is_json():
+            return {}
+        if not isinstance(response.response_data, dict):
+            return {}
+        records = response.response_data.get("Records", [])
+        if not isinstance(records, list):
             return {}
 
-        api_response = api_data[endpoint_type]
-        if not api_response.is_ok():
-            _LOGGER.warning(
-                f"Unable to process data for category '{endpoint_type}' due to API error: data={api_response!s}"
+        # Exact labels are used because the API exposes LockName, not a lock ID.
+        # Ambiguous labels must not be assigned to any device.
+        serials_by_name: dict[str, list[str]] = {}
+        for serial, device in devices.items():
+            entity = device.get("entities", {}).get(DataEndpointType.LOCK_STATUS.value)
+            name = entity.get("name") if entity else None
+            if isinstance(name, str) and name:
+                serials_by_name.setdefault(name, []).append(serial)
+
+        parsed_records: list[tuple[datetime, dict[str, Any]]] = []
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            timestamp = self._parse_event_time(record.get("Time"))
+            if timestamp is not None:
+                parsed_records.append((timestamp, record))
+        parsed_records.sort(key=lambda item: item[0])
+
+        grouped_events: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        panel_entity = devices.get(self._panel_id, {}).get("entities", {}).get(
+            DataEndpointType.PANEL_STATUS.value
+        )
+        for event_time, record in parsed_records:
+            event_type = record.get("EventType")
+            if not isinstance(event_type, str):
+                continue
+            event_type = event_type.lower()
+            time_value = event_time.isoformat()
+            user_value = record.get("User")
+            user = (
+                user_value
+                if isinstance(user_value, str) and user_value.strip()
+                else None
             )
-            return {}
-
-        if not api_response.is_json():
-            _LOGGER.warning(
-                f"Unable to process data for category '{endpoint_type}' due to unexpected response type: data={api_response!s}"
+            channel_value = record.get("Channel")
+            channel = (
+                channel_value
+                if isinstance(channel_value, str) and channel_value.strip()
+                else None
             )
-            return {}
 
-        grouped_events = {}
-        logs: LogRecords = api_response.response_data
-
-        # Get the user's configured timezone from Home Assistant
-        user_time_zone = self._hass.config.time_zone or "UTC"
-        try:
-            tz: ZoneInfo = ZoneInfo(self._hass.config.time_zone)
-        except Exception:
-            _LOGGER.debug("Invalid timezone '%s', defaulting to UTC.", user_time_zone)
-            tz: ZoneInfo = ZoneInfo("UTC")
-
-        records = list(reversed(logs.get("Records", [])))
-        _LOGGER.debug("Processing %d log records", len(records))
-
-        lock_names = {
-            device["name"]: serial_no
-            for serial_no, device in devices.items()
-            for entity_model in device["entities"]
-            if entity_model == DataEndpointType.LOCK_STATUS.value
-        }
-
-        for log_entry in records:
-            if not isinstance(log_entry, dict):
-                _LOGGER.error("Skipping invalid log entry: %s", log_entry)
-                continue
-
-            lock_name = log_entry.get("LockName")
-            event_type = log_entry.get("EventType")
-            timestamp = log_entry.get("Time")
-            user = log_entry.get("User", "")
-            channel = log_entry.get("Channel", "")
-
-            if not lock_name or not event_type or not timestamp:
-                _LOGGER.debug("Skipping incomplete log entry: %s", log_entry)
-                continue
-
-            try:
-                utc_time = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-                local_time = utc_time.astimezone(tz)
-                timestamp = local_time.isoformat()
-            except ValueError:
-                _LOGGER.error("Invalid timestamp in log entry: %s", log_entry)
-                continue
-
-            serial_no = lock_names.get(lock_name)
-            if not serial_no:
-                _LOGGER.debug(
-                    "Unknown lock name '%s', skipping log entry: %s",
-                    lock_name,
-                    log_entry,
-                )
-                continue
-
-            # Check against the latest event from Home Assistant
-            latest_log = self._get_latest_log(event_type, lock_name)
-            if latest_log:
-                try:
-                    latest_time = latest_log["time"]
-                    if datetime.fromisoformat(timestamp) <= latest_time:
-                        _LOGGER.debug(
-                            "Skipping event for lock '%s' (serial %s): event is not newer than %s.",
-                            lock_name,
-                            serial_no,
-                            latest_time,
-                        )
-                        continue
-                except Exception as err:
-                    _LOGGER.error(
-                        "Error comparing timestamps for event: %s. Skipping event.",
-                        err,
+            if event_type == "disarmed" and panel_entity is not None:
+                old_time = self._parse_event_time(panel_entity.get("changed_by_time"))
+                if old_time is None or event_time > old_time:
+                    panel_entity.update(
+                        changed_by=user,
+                        changed_by_channel=channel,
+                        changed_by_time=time_value,
                     )
-                    continue
+                continue
 
-            formatted_event = f"{lock_name} {event_type.replace('_', ' ')} by {user or 'unknown'} via {channel or 'unknown'}"
+            if event_type not in ("lock", "unlock"):
+                continue
+            lock_name = record.get("LockName")
+            if not isinstance(lock_name, str) or not lock_name:
+                continue
+            matching_serials = serials_by_name.get(lock_name, [])
+            if len(matching_serials) != 1:
+                continue
+            serial = matching_serials[0]
+            lock_entity = devices[serial]["entities"][
+                DataEndpointType.LOCK_STATUS.value
+            ]
+            prefix = "last_locked" if event_type == "lock" else "last_unlocked"
+            old_time = self._parse_event_time(lock_entity.get(f"{prefix}_time"))
+            if old_time is None or event_time > old_time:
+                lock_entity.update(
+                    {
+                        f"{prefix}_by": user,
+                        f"{prefix}_channel": channel,
+                        f"{prefix}_time": time_value,
+                    }
+                )
 
-            # Group valid events
-            grouped_events.setdefault(serial_no, {}).setdefault(event_type, []).append(
+            grouped_events.setdefault(serial, {}).setdefault(event_type, []).append(
                 {
-                    "time": timestamp,
-                    "user": user,
-                    "channel": channel,
-                    "formatted_event": formatted_event,
-                    "model": endpoint_type,
+                    "time": time_value,
+                    "formatted_event": f"{event_type.capitalize()} event",
                 }
             )
-
-            _LOGGER.debug(
-                "Processed event for lock '%s' (serial %s) with type '%s' at %s by %s via %s",
-                lock_name,
-                serial_no,
-                event_type,
-                timestamp,
-                user or "unknown user",
-                channel or "unknown channel",
-            )
-
-        _LOGGER.debug("Grouped events by lock: %s", grouped_events)
         return grouped_events
 
-    def _get_latest_log(self, event_type: str, lock_name: str):
-        """Retrieve the latest log for a specific event type, optionally by LockName."""
-        if not lock_name:
-            _LOGGER.debug("Lock name not provided. Unable to fetch latest log.")
+    @staticmethod
+    def _parse_event_time(value: Any) -> datetime | None:
+        if not isinstance(value, str) or not value:
             return None
-
-        # Normalize lock_name for consistent naming
-        normalized_name = slugify(lock_name)
-        entity_id = f"event.{normalized_name}_{normalized_name}_event_log"  # Adjusted format for entity IDs
-
-        # Log the generated entity ID
-        _LOGGER.debug("Generated entity ID for lock '%s': %s", lock_name, entity_id)
-
-        state = self._hass.states.get(entity_id)
-
-        if not state or not state.attributes:
-            _LOGGER.debug("No state or attributes found for entity '%s'.", entity_id)
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
             return None
-
-        _LOGGER.debug("Fetched state for entity '%s': %s", entity_id, state)
-
-        # Extract the latest log matching the event type
-        latest_event_type = state.state
-        latest_time = state.attributes.get("timestamp")
-
-        # Log the latest event type and timestamp
-        _LOGGER.debug(
-            "Latest event for entity '%s': type=%s, time=%s, attributes=%s",
-            entity_id,
-            latest_event_type,
-            latest_time,
-            state.attributes,
-        )
-
-        if latest_event_type == event_type and latest_time:
-            try:
-                parsed_time = datetime.fromisoformat(latest_time)
-                _LOGGER.debug(
-                    "Parsed latest event time for entity '%s': %s",
-                    entity_id,
-                    parsed_time,
-                )
-                return {
-                    "event_type": latest_event_type,
-                    "time": datetime.fromisoformat(latest_time),
-                }
-            except ValueError as err:
-                _LOGGER.warning(
-                    "Invalid timestamp format in entity '%s': %s (%s)",
-                    entity_id,
-                    latest_time,
-                    err,
-                )
-                return None
-
-        _LOGGER.debug(
-            "No matching event found for type '%s' in entity '%s'.",
-            event_type,
-            entity_id,
-        )
-        return None
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=dt_util.UTC)
+        return parsed.astimezone(dt_util.UTC)

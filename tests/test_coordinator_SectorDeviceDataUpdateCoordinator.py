@@ -46,7 +46,11 @@ def _create_mock_config_entity() -> MockConfigEntry:
     return MockConfigEntry(
         domain="sector",
         title="Test Panel",
-        data={"panel_id": _PANEL_ID, "username": "abc", "password": "xyz"},
+        data={
+            "panel_id": _PANEL_ID,
+            "email": "fixture@example.test",
+            "password": "fake-test-password",
+        },
         entry_id="test123",
     )
 
@@ -213,7 +217,6 @@ async def test_async_setup_should_calculate_supported_optional_endpoints(
         # DataEndpointType.CAMERAS, <---- not yet supported
         DataEndpointType.HUMIDITY,
         DataEndpointType.TEMPERATURE,
-        # DataEndpointType.LOGS, <--- disabled for now TODO repair events
     }
 
 
@@ -367,7 +370,6 @@ async def test_async_setup_should_calculate_supported_optional_endpoints_legacy(
         DataEndpointType.LOCK_STATUS,
         DataEndpointType.SMART_PLUG_STATUS,
         DataEndpointType.TEMPERATURE_LEGACY,
-        # DataEndpointType.LOGS, <--- disabled for now TODO repair events
     }
 
 
@@ -411,7 +413,6 @@ async def test_async_setup_should_keep_mandatory_endpoints_from_empty_PanelInfo(
     # Assert
     assert device_coordinator._data_endpoints == {
         DataEndpointType.PANEL_STATUS,
-        # DataEndpointType.LOGS, <--- disabled for now TODO repair events
     }
 
 
@@ -701,9 +702,6 @@ async def test_async_update_data_should_proccess_PanelInfo_and_HouseCheck_device
 
     assert alarm_entity["name"] == "Alarm Control Panel"
     assert alarm_entity["model"] == "Alarm panel"
-    assert alarm_entity["panel_code_length"] == 6
-    assert alarm_entity["panel_quick_arm"]
-    assert not alarm_entity["panel_partial_arm"]
     assert alarm_entity["last_updated"]
     assert "failed_update_count" not in alarm_entity
     assert alarm_entity["coordinator_name"] == _DEVICE_COORDINATOR_NAME
@@ -1304,9 +1302,6 @@ async def test_async_update_data_should_reset_count_failed_update_on_success(
         "alarm_status": alarm_panel.get("Status"),
     }
     assert panel["model"] == "Alarm panel"
-    assert panel["panel_code_length"] == 4
-    assert panel["panel_quick_arm"]
-    assert not panel["panel_partial_arm"]
     assert panel["last_updated"]
     assert "failed_update_count" not in panel
 
@@ -1449,9 +1444,6 @@ async def test_async_update_data_should_count_failed_update_on_failure(
         "alarm_status": alarm_panel.get("Status"),
     }
     assert panel["model"] == "Alarm panel"
-    assert panel["panel_code_length"] == 4
-    assert panel["panel_quick_arm"]
-    assert not panel["panel_partial_arm"]
     assert "failed_update_count" not in panel
 
 
@@ -1532,35 +1524,35 @@ async def test_async_update_data_should_proccess_log_events(
     log_records: LogRecords = {
         "Records": [
             {
-                "User": "Kod",
+                "User": "Fixture User",
                 "Channel": "App",
                 "Time": "2025-12-13T23:31:03Z",
                 "EventType": "armed",
                 "LockName": "",
             },
             {
-                "User": "Kod",
+                "User": "Fixture User",
                 "Channel": "App",
                 "Time": "2025-12-13T23:30:44Z",
                 "EventType": "disarmed",
                 "LockName": "",
             },
             {
-                "User": "Kod",
+                "User": "Fixture User",
                 "Channel": "App",
                 "Time": "2025-12-13T23:29:42Z",
                 "EventType": "armed",
                 "LockName": "",
             },
             {
-                "User": "Kod",
+                "User": "Fixture User",
                 "Channel": "App",
                 "Time": "2025-12-13T23:25:13Z",
                 "EventType": "unlock",
                 "LockName": "ABC",
             },
             {
-                "User": "Kod",
+                "User": "Fixture User",
                 "Channel": "App",
                 "Time": "2025-10-19T01:49:40Z",
                 "EventType": "lock",
@@ -1600,8 +1592,14 @@ async def test_async_update_data_should_proccess_log_events(
 
     # Assert
     assert "logs" in coordinator_data
-
-    # TODO, re-write log event proccess an add assert
+    lock_entity = device_registry.fetch_device("LOCK_SERIAL")["entities"][
+        DataEndpointType.LOCK_STATUS.value
+    ]
+    assert lock_entity["last_unlocked_by"] == "Fixture User"
+    assert lock_entity["last_unlocked_channel"] == "App"
+    assert lock_entity["last_unlocked_time"] == "2025-12-13T23:25:13+00:00"
+    assert lock_entity["last_locked_by"] == "Fixture User"
+    assert lock_entity["last_locked_time"] == "2025-10-19T01:49:40+00:00"
 
 
 async def test_async_update_data_should_raise_ConfigEntryAuthFailed_exception_on_LoginError(

@@ -1,6 +1,7 @@
 """Sector Alarm API endpoints."""
 
 from enum import Enum
+from urllib.parse import unquote, urlsplit
 
 API_URL = "https://mypagesapi.sectoralarm.net"
 
@@ -39,15 +40,8 @@ class DataEndpointType(Enum):
         return self._is_house_check_endpoint
 
 
-class ActionEndpointType(Enum):
+class AuthEndpointType(Enum):
     LOGIN = "Login"
-    UNLOCK = "Unlock"
-    LOCK = "Lock"
-    ARM = "Arm"
-    PARTIAL_ARM = "Partial Arm"
-    DISARM = "Disarm"
-    TURN_OFF_SMART_PLUG = "Turn off Smart Plug"
-    TURN_ON_SMART_PLUG = "Turn on Smart Plug"
 
 
 class DataEndpoint:
@@ -75,18 +69,18 @@ class DataEndpoint:
         return self._endpoint_type
 
 
-class ActionEndpoint:
-    def __init__(self, type: ActionEndpointType, method: str, uri: str) -> None:
+class AuthEndpoint:
+    def __init__(self, type: AuthEndpointType, method: str, uri: str) -> None:
         self._endpoint_type = type
         self._method = method
         self._uri = uri
 
     def __str__(self) -> str:
-        return f"ActionEndpoint(type={self._endpoint_type}, method={self._method}, uri={self._uri})"
+        return f"AuthEndpoint(type={self._endpoint_type}, method={self._method}, uri={self._uri})"
 
     def __repr__(self) -> str:
         return (
-            f"ActionEndpoint(type={self._endpoint_type!r}, "
+            f"AuthEndpoint(type={self._endpoint_type!r}, "
             f"method={self._method!r}, uri={self._uri!r})"
         )
 
@@ -96,7 +90,7 @@ class ActionEndpoint:
     def method(self) -> str:
         return self._method
 
-    def type(self) -> ActionEndpointType:
+    def type(self) -> AuthEndpointType:
         return self._endpoint_type
 
 
@@ -158,36 +152,11 @@ DATA_ENDPOINTS: set[DataEndpoint] = {
     ),
 }
 
-ACTION_ENDPOINTS: set[ActionEndpoint] = {
-    ActionEndpoint(
-        type=ActionEndpointType.LOGIN, method="POST", uri=f"{API_URL}/api/Login/Login"
-    ),
-    ActionEndpoint(
-        type=ActionEndpointType.UNLOCK, method="POST", uri=f"{API_URL}/api/Panel/Unlock"
-    ),
-    ActionEndpoint(
-        type=ActionEndpointType.LOCK, method="POST", uri=f"{API_URL}/api/Panel/Lock"
-    ),
-    ActionEndpoint(
-        type=ActionEndpointType.ARM, method="POST", uri=f"{API_URL}/api/Panel/Arm"
-    ),
-    ActionEndpoint(
-        type=ActionEndpointType.PARTIAL_ARM,
+AUTH_ENDPOINTS: set[AuthEndpoint] = {
+    AuthEndpoint(
+        type=AuthEndpointType.LOGIN,
         method="POST",
-        uri=f"{API_URL}/api/Panel/PartialArm",
-    ),
-    ActionEndpoint(
-        type=ActionEndpointType.DISARM, method="POST", uri=f"{API_URL}/api/Panel/Disarm"
-    ),
-    ActionEndpoint(
-        type=ActionEndpointType.TURN_OFF_SMART_PLUG,
-        method="POST",
-        uri=f"{API_URL}/api/Panel/TurnOffSmartplug",
-    ),
-    ActionEndpoint(
-        type=ActionEndpointType.TURN_ON_SMART_PLUG,
-        method="POST",
-        uri=f"{API_URL}/api/Panel/TurnOnSmartplug",
+        uri=f"{API_URL}/api/Login/Login",
     ),
 }
 
@@ -197,8 +166,62 @@ def fetch_data_endpoints(types: set[DataEndpointType]) -> set[DataEndpoint]:
     return result
 
 
-def fetch_action_endpoint(type: ActionEndpointType) -> ActionEndpoint:
-    for endpoint in ACTION_ENDPOINTS:
+def fetch_auth_endpoint(type: AuthEndpointType) -> AuthEndpoint:
+    for endpoint in AUTH_ENDPOINTS:
         if endpoint.type() == type:
             return endpoint
     raise NotImplementedError(f"Unsupported endpoint type {type}")
+
+
+# Sector uses POST for some read operations. Keep those paths explicitly allowed;
+# authentication is performed separately by AsyncTokenProvider.
+READ_ONLY_POST_PATHS = frozenset(
+    {
+        urlsplit(endpoint._uri).path
+        for endpoint in DATA_ENDPOINTS
+        if endpoint.method() == "POST"
+    }
+    | {"/api/camera/GetCameraImage"}
+)
+READ_ONLY_GET_PATHS = frozenset(
+    {
+        urlsplit(endpoint._uri).path
+        for endpoint in DATA_ENDPOINTS
+        if endpoint.method() == "GET"
+        and "{" not in urlsplit(endpoint._uri).path
+    }
+    | {"/api/account/GetPanelList", "/api/Panel/GetPanel"}
+)
+READ_ONLY_GET_SINGLE_SEGMENT_PREFIXES = frozenset(
+    {
+        urlsplit(endpoint._uri).path.split("{", 1)[0]
+        for endpoint in DATA_ENDPOINTS
+        if endpoint.method() == "GET" and "{" in urlsplit(endpoint._uri).path
+    }
+)
+
+
+def is_read_only_post_url(url: str) -> bool:
+    """Return whether a URL is an explicitly permitted data-reading POST."""
+    parsed = urlsplit(url)
+    return (
+        parsed.scheme == "https"
+        and parsed.netloc == urlsplit(API_URL).netloc
+        and parsed.path in READ_ONLY_POST_PATHS
+    )
+
+
+def is_read_only_get_url(url: str) -> bool:
+    """Return whether a URL is an explicitly permitted data-reading GET."""
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or parsed.netloc != urlsplit(API_URL).netloc:
+        return False
+    if parsed.path in READ_ONLY_GET_PATHS:
+        return True
+    for prefix in READ_ONLY_GET_SINGLE_SEGMENT_PREFIXES:
+        if not parsed.path.startswith(prefix):
+            continue
+        segment = unquote(parsed.path[len(prefix) :])
+        if segment and "/" not in segment:
+            return True
+    return False

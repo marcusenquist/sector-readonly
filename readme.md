@@ -1,92 +1,58 @@
-[![Sector Alarm](custom_components/sector/brand/logo.png)](https://www.sectoralarm.se/)
+# Sector Alarm for Home Assistant
 
-[![HACS](https://img.shields.io/badge/HACS-Default-orange.svg?style=for-the-badge)](https://github.com/hacs/integration)
-[![Repo size](https://img.shields.io/github/repo-size/gjohansson-ST/sector?style=for-the-badge)](https://github.com/gjohansson-ST/sector)
-[![Latest release](https://img.shields.io/github/release/gjohansson-ST/sector?style=for-the-badge)](https://github.com/gjohansson-ST/sector/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/gjohansson-ST/sector/total?style=for-the-badge)](https://github.com/gjohansson-ST/sector/releases/latest)
-![Stars](https://img.shields.io/github/stars/gjohansson-ST/sector?style=for-the-badge)
-![Issues or Pull Requests](https://img.shields.io/github/issues/gjohansson-ST/sector?style=for-the-badge)
-[![License](https://img.shields.io/github/license/gjohansson-ST/sector?style=for-the-badge)](LICENSE)
+This is a private Home Assistant integration for local use. It reads alarm,
+door lock, smart plug, temperature, humidity, and other supported sensor data
+from Sector Alarm. The integration is read-only: it does not provide controls
+for the alarm, locks, or smart plugs.
 
-[![Made for Home Assistant](https://img.shields.io/badge/Made_for-Home%20Assistant-blue?style=for-the-badge&logo=homeassistant)](https://github.com/home-assistant)
+Minimum supported Home Assistant version: **2026.1.0**.
 
-[![Discord](https://img.shields.io/discord/872446427664625664?style=for-the-badge&label=Discord&cacheSeconds=3600)](https://discord.gg/EG7cWFQMGW)
+## Install locally
 
-# Sector Alarm integration for Home Assistant
+Copy the `custom_components/sector/` directory into the `custom_components/`
+directory of your Home Assistant configuration. The resulting path should be:
 
-This integration connects Home Assistant with the Sector Alarm system allowing monitoring and control directly from Home Assistant (officially supported in Sweden and expected to work in other regions).
-
-## Supported features ##
-- ✅ Alarm control
-- ✅ Door lock
-- ✅ Smart Plugs
-- ✅ Temperature sensors
-- ✅ Humidity sensors
-- ✅ Various binary sensors
-
-## Important notes ##
-
-On alarm installations which are not wired, make sure you take the binary sensor `Online` into account to ensure the alarm state is a trusted state. The entity for alarm panel can only be armed/disarmed on alarms which are online.
-
-<!-- ha-marketplace:exclude-start -->
-
-## Installation ##
-
-**Minimum Required Home Assistant version:** 2026.1.0
-
-### Option 1: HACS (recommended)
-
-Click the button below to add the repository to HACS:
-
-[![Add integrations](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start?domain=sector)
-
-After installation:
-
-1. Restart Home Assistant
-2. Go to **Settings → Integrations**
-3. Click **Add Integration**
-4. Search for **Sector Alarm**
-5. Follow the on-screen setup instructions
-
-### Option 2: Manual ###
-
-1. Download the [latest release](https://github.com/gjohansson-ST/sector/releases/latest)
-2. In your Home Assistant configuration directory, create folder `custom_components` if it doesn’t already exist
-3. Inside `custom_components`, create a folder named `sector`
-4. Copy all release files from `custom_components/sector` into `homeassistant/custom_components/sector`.
-5. Restart Home Assistant
-
-The file structure should look like below when completed:
-```
-homeassistant/
-└── custom_components/
-    └── sector/
-        ├── __init__.py
-        ├── ...
+```text
+<Home Assistant configuration>/custom_components/sector/
 ```
 
-<!-- ha-marketplace:exclude-end -->
+Restart Home Assistant, then open **Settings > Devices & services**, choose
+**Add integration**, and select **Sector Alarm**.
 
-## Configuration options ##
-| Configuration        | Required | Description                   |
-|----------------------| -------- | ----------------------------- |
-| Username             | **Yes**  | Sets the e-mail user address for your Sector alarm account.|
-| Password             | **Yes**  | Sets the password for your Sector alarm account.|
-| Ignore ”Quick Arming”| No       | *Default: false* <br> Ignore the "Quick Arming" Sector alarm setting and always require PIN-code when arming.|
+## Configure
 
-## Contributing & Support ##
+Enter the Sector Alarm account email and password. If the account has more than
+one panel, select the panel to connect. Home Assistant must be able to reach
+Sector Alarm's cloud API.
 
-This integration is actively maintained, and help and ideas are always welcome.
+Credentials are stored in the Home Assistant config entry. Read-only behavior
+is an integration safeguard, not a separate security boundary against someone
+with full control of the Home Assistant server.
 
-If you encounter any issues, bugs, or unexpected behavior, please don’t hesitate to open an [issue](https://github.com/gjohansson-ST/sector/issues) on GitHub, or make a post in the [discord](https://discord.gg/EG7cWFQMGW) channel.
+On wireless alarm installations, consider the reported **Online** sensor when
+assessing whether the alarm state is current.
 
-## Maintainers
+## Local development and tests
 
-- [OathMeadow](https://github.com/OathMeadow)
-- [gjohansson-ST](https://github.com/gjohansson-ST)
+Install the development dependencies with `scripts/setup.sh`. Run the
+integration tests with:
 
-### Previous maintainers
+```sh
+pytest -q
+```
 
-Big thanks to:
+The local Sector API faker and its standalone tests are documented in
+[`sector_api_faker/README.md`](sector_api_faker/README.md). They can be used to
+exercise integration behavior without connecting to a live Sector account.
+Run the faker's standard-library tests with:
 
-- [garnser](https://github.com/garnser)
+```sh
+python -m unittest sector_api_faker.tests -v
+```
+
+## Project files
+
+The Home Assistant integration is in `custom_components/sector/`. Its
+`manifest.json` declares the integration metadata and Home Assistant dependency
+requirements. `pyproject.toml`, `scripts/`, `tests/`, the API faker, and CI
+workflows support local development and quality checks.

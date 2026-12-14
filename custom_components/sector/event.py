@@ -39,9 +39,7 @@ async def async_setup_entry(
             device_model = device_info["model"]
 
             _LOGGER.debug(
-                "SECTOR_EVENT: Creating event entity for device: %s, Model: %s",
-                device_name,
-                device_model,
+                "SECTOR_EVENT: Creating event entity"
             )
 
             # Define unique entity ID for each device, regardless of event type
@@ -50,8 +48,7 @@ async def async_setup_entry(
             # Check if the entity already exists by unique ID
             if hass.states.get(f"event.{entity_unique_id}"):
                 _LOGGER.debug(
-                    "SECTOR_EVENT: Entity with unique ID '%s' already exists, skipping.",
-                    entity_unique_id,
+                    "SECTOR_EVENT: Existing event entity found; skipping"
                 )
                 continue
 
@@ -59,10 +56,7 @@ async def async_setup_entry(
             entity = SectorAlarmEvent(coordinator, device_serial, device_info)
             entities.append(entity)
             _LOGGER.debug(
-                "SECTOR_EVENT: Created event entity: %s (unique_id=%s, name=%s)",
-                entity,
-                entity.unique_id,
-                entity.name,
+                "SECTOR_EVENT: Created event entity"
             )
 
     _LOGGER.debug("SECTOR_EVENT: Total event entities added: %d", len(entities))
@@ -91,11 +85,7 @@ class SectorAlarmEvent(
         self._attr_name = f"{self._device_name} Event Log"
         self._last_event_type = None
         self._last_formatted_event = None
-        _LOGGER.debug(
-            "SECTOR_EVENT: Initialized SectorAlarmEvent for device: %s (%s)",
-            self._device_name,
-            self._serial_no,
-        )
+        _LOGGER.debug("SECTOR_EVENT: Initialized SectorAlarmEvent")
 
     @property
     def event_types(self):
@@ -106,12 +96,10 @@ class SectorAlarmEvent(
     def _async_handle_event(self):
         """Update entity based on the most recent event."""
         grouped_events = self.coordinator.get_processed_events()
-        _LOGGER.debug("SECTOR_EVENT: Processing events for device %s", self._serial_no)
+        _LOGGER.debug("SECTOR_EVENT: Processing events")
 
         if self._serial_no not in grouped_events:
-            _LOGGER.debug(
-                "SECTOR_EVENT: No events found for device %s", self._serial_no
-            )
+            _LOGGER.debug("SECTOR_EVENT: No events found")
             return
 
         if self._serial_no in grouped_events:
@@ -124,8 +112,7 @@ class SectorAlarmEvent(
                     and datetime.fromisoformat(self._events[-1]["time"]) >= event_time
                 ):
                     _LOGGER.debug(
-                        "Skipping update for %s: Event is not newer than the last processed event.",
-                        self._serial_no,
+                        "Skipping event that is not newer than the last processed event"
                     )
                     continue
 
@@ -141,8 +128,7 @@ class SectorAlarmEvent(
                 self.async_write_ha_state()
 
                 _LOGGER.debug(
-                    "SECTOR_EVENT: Entity %s updated with new event: type=%s, time=%s",
-                    self._attr_unique_id,
+                    "SECTOR_EVENT: Entity updated with event: type=%s, time=%s",
                     self._last_event_type,
                     event_time,
                 )
@@ -154,8 +140,7 @@ class SectorAlarmEvent(
         )
         event_attributes["timestamp"] = event_timestamp
         _LOGGER.debug(
-            "SECTOR_EVENT: Triggering event update for device %s with event type %s and timestamp %s",
-            self._serial_no,
+            "SECTOR_EVENT: Triggering event update: type=%s, timestamp=%s",
             event_type,
             event_timestamp,
         )
@@ -165,8 +150,7 @@ class SectorAlarmEvent(
     def state(self) -> str:
         """Return the latest event type for the device."""
         _LOGGER.debug(
-            "SECTOR_EVENT: Returning state for device %s: %s",
-            self._serial_no,
+            "SECTOR_EVENT: Returning state %s",
             self._last_event_type or "No events",
         )
         return self._last_event_type or "No events"
@@ -181,15 +165,9 @@ class SectorAlarmEvent(
         self._last_formatted_event = recent_event.get(
             "formatted_event", "Event occurred"
         )
-        _LOGGER.debug(
-            "SECTOR_EVENT: Returning extra state attributes for device %s: %s",
-            self._serial_no,
-            recent_event,
-        )
+        _LOGGER.debug("SECTOR_EVENT: Returning latest event attributes")
         return {
-            "time": recent_event.get("Time"),
-            "user": recent_event.get("User", "unknown"),
-            "channel": recent_event.get("Channel", "unknown"),
+            "time": recent_event.get("time", recent_event.get("Time")),
             "formatted_event": self._last_formatted_event,
         }
 
@@ -216,7 +194,7 @@ class SectorAlarmEvent(
             )
             return timestamp.isoformat()
         except ValueError:
-            _LOGGER.warning("SECTOR_EVENT: Invalid timestamp format: %s", time_str)
+            _LOGGER.warning("SECTOR_EVENT: Invalid timestamp format")
             return "unknown"
 
     async def async_added_to_hass(self):
@@ -228,9 +206,7 @@ class SectorAlarmEvent(
             self.coordinator.async_add_listener(self._async_handle_event)
         )
 
-        _LOGGER.debug(
-            "SECTOR_EVENT: Continuous event processing set up for %s", self._attr_name
-        )
+        _LOGGER.debug("SECTOR_EVENT: Continuous event processing set up")
 
     @property
     def device_info(self):

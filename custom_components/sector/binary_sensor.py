@@ -118,7 +118,7 @@ def _proccess_coordinator(
                         entities,
                     )
                     _LOGGER.debug(
-                        "Added %s sensor for device %s", description.name, serial_no
+                        "Added %s sensor", description.name
                     )
                 elif description.key == "closed":
                     _add_if_unique(
@@ -133,7 +133,7 @@ def _proccess_coordinator(
                         entities,
                     )
                     _LOGGER.debug(
-                        "Added %s sensor for device %s", description.name, serial_no
+                        "Added %s sensor", description.name
                     )
                 else:
                     _add_if_unique(
@@ -148,7 +148,7 @@ def _proccess_coordinator(
                         entities,
                     )
                     _LOGGER.debug(
-                        "Added %s sensor for device %s", description.name, serial_no
+                        "Added %s sensor", description.name
                     )
 
 

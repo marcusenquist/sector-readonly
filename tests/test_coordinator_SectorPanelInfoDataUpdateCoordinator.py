@@ -20,7 +20,11 @@ def _create_mock_config_entity() -> MockConfigEntry:
     return MockConfigEntry(
         domain="sector",
         title="Test Panel",
-        data={"panel_id": _PANEL_ID, "username": "abc", "password": "xyz"},
+        data={
+            "panel_id": _PANEL_ID,
+            "email": "fixture@example.test",
+            "password": "fake-test-password",
+        },
         entry_id="test123",
     )
 

@@ -10,20 +10,23 @@ import time
 from builtins import ExceptionGroup
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from typing import Any, ClassVar, TypeVar
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import aiohttp
 from aiohttp import ClientResponseError, ClientSession
 from homeassistant.exceptions import HomeAssistantError
 
 from .endpoints import (
-    ACTION_ENDPOINTS,
     API_URL,
-    ActionEndpointType,
+    AuthEndpointType,
     DataEndpoint,
     DataEndpointType,
-    fetch_action_endpoint,
+    fetch_auth_endpoint,
     fetch_data_endpoints,
+    is_read_only_get_url,
+    is_read_only_post_url,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -103,8 +106,7 @@ class APIResponse:
         return (
             f"APIResponse("
             f"response_code={self.response_code}, "
-            f"response_json={self.response_json}, "
-            f"response_data={self.response_data}"
+            f"response_json={self.response_json}"
             f")"
         )
 
@@ -112,8 +114,7 @@ class APIResponse:
         return (
             f"APIResponse("
             f"response_code={self.response_code!r}, "
-            f"response_json={self.response_json!r}, "
-            f"response_data={self.response_data!r}"
+            f"response_json={self.response_json!r}"
             f")"
         )
 
@@ -125,7 +126,9 @@ class APIResponse:
 
 
 class AsyncTokenProvider:
-    def __init__(self, client_session: ClientSession, email, password):
+    def __init__(
+        self, client_session: ClientSession, email: str, password: str
+    ) -> None:
         self._token = None
         self._expires_at = 0
         self._lock = asyncio.Lock()
@@ -135,12 +138,12 @@ class AsyncTokenProvider:
         self._user_agent_rotor = UserAgentRotor()
 
     async def _renew_token(self):
-        uri = fetch_action_endpoint(ActionEndpointType.LOGIN).uri()
+        uri = fetch_auth_endpoint(AuthEndpointType.LOGIN).uri()
         message_headers = {
             "Content-Type": "application/json",
             "User-Agent": self._user_agent_rotor.get_user_agent(),
         }
-        json_data = {"UserId": f"{self._email}", "Password": f"{self._password}"}
+        json_data = {"UserId": self._email, "Password": self._password}
 
         try:
             async with asyncio.timeout(15):
@@ -152,9 +155,9 @@ class AsyncTokenProvider:
                     jwt = self._parse_jwt_raw(token=access_token)
                     self._expires_at = jwt["exp"] - 5
                     self._token = access_token
-                    _LOGGER.info("Renewed token, expires_at=%s", self._expires_at)
+                    _LOGGER.info("Sector authentication token renewed")
                     return access_token
-        except aiohttp.ClientError as error:
+        except (aiohttp.ClientError, TimeoutError) as error:
             self._handle_exception(error)
 
     async def get_token(self):
@@ -169,26 +172,26 @@ class AsyncTokenProvider:
 
             return await self._renew_token()
 
-    def _handle_exception(self, error: aiohttp.ClientError) -> None:
+    def _handle_exception(self, error: Exception) -> None:
         if isinstance(error, ClientResponseError):
             if error.status == 401:
                 self.invalidate_token()
-                raise LoginError("Unable to login user - (HTTP UNAUTHORIZED 401)")
+                raise LoginError("Unable to authenticate with Sector (HTTP 401)") from None
             if error.status == 400:
                 self.invalidate_token()
                 raise ApiError(
-                    "Unable to authenticate user - broken API support (HTTP BAD_REQUEST 400)"
-                )
+                    "Sector authentication request failed (HTTP 400)"
+                ) from None
             if error.status == 429:
                 self._user_agent_rotor.rotate()
 
             raise ApiError(
-                f"Unable to authenticate user - unexpected HTTP error occurred (HTTP {error.status} - {error.message})"
-            )
+                f"Sector authentication request failed (HTTP {error.status})"
+            ) from None
 
-        raise ApiError(
-            f"Unable to authenticate user - unexpected network error occurred ({error})"
-        )
+        if isinstance(error, TimeoutError):
+            raise ApiError("Sector authentication request timed out") from None
+        raise ApiError("Unable to reach the Sector authentication service") from None
 
     def _parse_jwt_raw(self, token: str) -> dict:
         _, payload_b64, _ = token.split(".")
@@ -218,9 +221,9 @@ class SectorAlarmAPI:
         self._panel_id = panel_id
         self._session = client_session
         self._token_provider = token_provider
-        self._action_endpoints = ACTION_ENDPOINTS
         self._user_agent_rotor = UserAgentRotor()
         self._request_metrics = RequestMetrics()
+        self._latest_log_time: datetime | None = None
 
     def get_user_agent(self) -> str:
         """Return current user agent used in requests."""
@@ -237,32 +240,21 @@ class SectorAlarmAPI:
             "User-Agent": self._user_agent_rotor.get_user_agent(),
         }
 
-    def _handle_exception(self, err: Exception, method: str, url: str) -> Exception:
+    def _handle_exception(self, err: Exception, method: str, _url: str) -> Exception:
         if isinstance(err, TimeoutError):
-            return ApiError(
-                f"Timeout occurred during {method} request to '{url}': {err!s}",
-                err,
-            )
-        elif isinstance(err, aiohttp.ClientError):
-            return ApiError(
-                f"Network connection error during {method} request to '{url}': {err!s}",
-                err,
-            )
-        else:
-            _LOGGER.error(
-                f"Unexpected error during {method} request to '{url}': {err!s}"
-            )
-
-        # fall through LoginError, APIError, AuthenticationError
-        return err
+            return ApiError(f"Sector {method} request timed out")
+        if isinstance(err, aiohttp.ClientError):
+            _LOGGER.warning("Network error during Sector %s request", method)
+            return ApiError(f"Network error during Sector {method} request")
+        if isinstance(err, AuthenticationError):
+            return AuthenticationError("Sector API authentication failed")
+        return ApiError(f"Sector {method} request failed")
 
     async def get_panel_list(self) -> APIResponse:
         """Retrieve available panels from the API."""
         data = {}
         panellist_url = f"{API_URL}/api/account/GetPanelList"
         response: APIResponse = await self._get(panellist_url, "Panel List")
-        _LOGGER.debug(f"panel_payload: {response.response_data}")
-
         if response.is_ok() and response.is_json():
             data = {
                 item["PanelId"]: item["DisplayName"]
@@ -281,7 +273,6 @@ class SectorAlarmAPI:
         """Retrieve available panels from the API."""
         uri = f"{API_URL}/api/Panel/GetPanel?panelId={self._panel_id}"
         response: APIResponse = await self._get(uri, "Panel data")
-        _LOGGER.debug(f"panel_payload: {response}")
         return response
 
     async def retrieve_all_data(
@@ -318,9 +309,10 @@ class SectorAlarmAPI:
         """Retrieve data from the target endpoint."""
         url = endpoint.uri(self._panel_id)
         if endpoint.method() == "GET":
-            response: APIResponse = await self._get_with_retry(
-                url, str(endpoint.type())
-            )
+            if endpoint.type() == DataEndpointType.LOGS:
+                response = await self._retrieve_log_history(url)
+            else:
+                response = await self._get_with_retry(url, str(endpoint.type()))
         elif endpoint.method() == "POST":
             # For POST requests, we need to provide the panel ID in the payload
             payload = {"PanelId": self._panel_id}
@@ -329,12 +321,122 @@ class SectorAlarmAPI:
             )
         else:
             _LOGGER.error(
-                f"Unsupported HTTP method {endpoint.method()} for endpoint {url}"
+                "Unsupported HTTP method %s for data endpoint", endpoint.method()
             )
             raise NotImplementedError(f"Unsupported HTTP method {endpoint.method()}")
 
         if response:
             data[endpoint.type()] = response
+
+    async def _retrieve_log_history(self, url: str) -> APIResponse:
+        """Fetch log pages through the previous time cursor or the end of history."""
+        parsed_url = urlsplit(url)
+        query = parse_qsl(parsed_url.query, keep_blank_values=True)
+        page_size_value = next(
+            (value for key, value in query if key.lower() == "pagesize"), None
+        )
+        page_number_key = next(
+            (key for key, _ in query if key.lower() == "pagenumber"), None
+        )
+        try:
+            page_size = int(page_size_value) if page_size_value is not None else 0
+        except ValueError:
+            page_size = 0
+        if page_size < 1 or page_number_key is None:
+            raise ApiError("Logs endpoint is missing its configured pagination query")
+
+        cursor = self._latest_log_time
+        page_number = 1
+        records: list[dict[str, Any]] = []
+        previous_page: list[dict[str, Any]] | None = None
+        first_response: APIResponse | None = None
+
+        while True:
+            page_query = [
+                (key, str(page_number) if key == page_number_key else value)
+                for key, value in query
+            ]
+            page_url = urlunsplit(
+                parsed_url._replace(query=urlencode(page_query))
+            )
+            page_response = await self._get_with_retry(page_url, "Logs")
+            if first_response is None:
+                first_response = page_response
+            if not page_response.is_ok() or not page_response.is_json():
+                return page_response
+
+            if not isinstance(page_response.response_data, dict):
+                return APIResponse(
+                    response_code=page_response.response_code,
+                    response_data="Logs response is not an object",
+                    response_is_json=False,
+                )
+            page_records = page_response.response_data.get("Records", [])
+            if not isinstance(page_records, list):
+                return APIResponse(
+                    response_code=page_response.response_code,
+                    response_data="Logs response Records field is not a list",
+                    response_is_json=False,
+                )
+            if not page_records:
+                break
+
+            if previous_page == page_records:
+                _LOGGER.warning("Sector logs pagination repeated a page; stopping scan")
+                break
+            previous_page = page_records
+            records.extend(page_records)
+
+            # The existing endpoint and faker use newest-first page ordering. On
+            # subsequent polls, stop once the prior high-water mark is reached.
+            page_times = [
+                record_time
+                for record in page_records
+                if isinstance(record, dict)
+                and (record_time := self._parse_log_time(record.get("Time")))
+                is not None
+            ]
+            if cursor is not None and page_times and max(page_times) <= cursor:
+                break
+            if len(page_records) < page_size:
+                break
+            page_number += 1
+
+        if first_response is None:
+            raise ApiError("Sector logs endpoint returned no response")
+
+        newest_time = max(
+            (
+                record_time
+                for record in records
+                if isinstance(record, dict)
+                and (record_time := self._parse_log_time(record.get("Time")))
+                is not None
+            ),
+            default=None,
+        )
+        if newest_time is not None and (
+            self._latest_log_time is None or newest_time > self._latest_log_time
+        ):
+            self._latest_log_time = newest_time
+
+        return APIResponse(
+            response_code=first_response.response_code,
+            response_data={"Records": records},
+            response_is_json=True,
+        )
+
+    @staticmethod
+    def _parse_log_time(value: Any) -> datetime | None:
+        if not isinstance(value, str) or not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
 
     async def _get_with_retry(self, url, endpoint: str | None = None) -> APIResponse:
         retry = Retryable(
@@ -345,6 +447,10 @@ class SectorAlarmAPI:
 
     async def _get(self, url, endpoint: str | None = None) -> APIResponse:
         """Helper method to perform GET requests with timeout."""
+        if not is_read_only_get_url(url):
+            raise ApiError(
+                "GET request rejected: endpoint is not allowlisted for data reads"
+            )
         try:
             headers = self._build_headers(await self._token_provider.get_token())
             async with asyncio.timeout(15):
@@ -393,7 +499,7 @@ class SectorAlarmAPI:
             ApiError,
             AuthenticationError,
         ) as err:
-            raise self._handle_exception(err=err, method="GET", url=url)
+            raise self._handle_exception(err=err, method="GET", _url=url) from None
 
     async def _post_with_retry(
         self, url, payload, endpoint: str | None = None
@@ -406,6 +512,8 @@ class SectorAlarmAPI:
 
     async def _post(self, url, payload, endpoint: str | None = None) -> APIResponse:
         """Helper method to perform POST requests with timeout."""
+        if not is_read_only_post_url(url):
+            raise ApiError("POST request rejected: endpoint is not allowlisted for data reads")
         try:
             headers = self._build_headers(await self._token_provider.get_token())
             async with asyncio.timeout(15):
@@ -456,94 +564,7 @@ class SectorAlarmAPI:
             ApiError,
             AuthenticationError,
         ) as err:
-            raise self._handle_exception(err=err, method="POST", url=url)
-
-    async def arm_system(self, mode: str, code: str | None) -> None:
-        """Arm the alarm system."""
-        panel_code = code
-        if mode == "full":
-            endpoint = fetch_action_endpoint(ActionEndpointType.ARM)
-        elif mode == "partial":
-            endpoint = fetch_action_endpoint(ActionEndpointType.PARTIAL_ARM)
-        else:
-            _LOGGER.error("Unsupported mode %s", mode)
-            raise NotImplementedError("Unsupported mode %s", mode)
-
-        payload = {
-            "PanelId": self._panel_id,
-            **({"PanelCode": panel_code} if panel_code is not None else {}),
-        }
-        response: APIResponse = await self._post(endpoint.uri(), payload)
-        if not response.is_ok():
-            raise ApiError(
-                f"Request failure during ARM request to '{endpoint}' (PanelId {self._panel_id}, HTTP {response.response_code} - {response.response_data})"
-            )
-
-    async def disarm_system(self, code: str) -> None:
-        """Disarm the alarm system."""
-        panel_code = code
-        url = fetch_action_endpoint(ActionEndpointType.DISARM).uri()
-        payload = {
-            "PanelCode": panel_code,
-            "PanelId": self._panel_id,
-        }
-        response: APIResponse = await self._post(url, payload)
-        if not response.is_ok():
-            raise ApiError(
-                f"Request failure during DISARM request to '{url}' (PanelId {self._panel_id}, HTTP {response.response_code} - {response.response_data})"
-            )
-
-    async def lock_door(self, serial_no: str, code: str) -> None:
-        """Lock a specific door."""
-        panel_code = code
-        url = fetch_action_endpoint(ActionEndpointType.LOCK).uri()
-        payload = {
-            "LockSerial": serial_no,
-            "PanelCode": panel_code,
-            "PanelId": self._panel_id,
-            "SerialNo": serial_no,
-        }
-        response: APIResponse = await self._post(url, payload)
-        if not response.is_ok():
-            raise ApiError(
-                f"Request failure during LOCK request to '{url}' (LockSerial {serial_no}, HTTP {response.response_code} - {response.response_data})"
-            )
-
-    async def unlock_door(self, serial_no: str, code: str) -> None:
-        """Unlock a specific door."""
-        panel_code = code
-        url = fetch_action_endpoint(ActionEndpointType.UNLOCK).uri()
-        payload = {
-            "LockSerial": serial_no,
-            "PanelCode": panel_code,
-            "PanelId": self._panel_id,
-            "SerialNo": serial_no,
-        }
-        response: APIResponse = await self._post(url, payload)
-        if not response.is_ok():
-            raise ApiError(
-                f"Request failure during UNLOCK request to '{url}' (LockSerial {serial_no}, HTTP {response.response_code} - {response.response_data})"
-            )
-
-    async def turn_on_smartplug(self, plug_id):
-        """Turn on a smart plug."""
-        url = fetch_action_endpoint(ActionEndpointType.TURN_ON_SMART_PLUG).uri()
-        url = url + f"?switchId={plug_id}&panelId={self._panel_id}"
-        response: APIResponse = await self._post(url, None)
-        if not response.is_ok():
-            raise ApiError(
-                f"Request failure during TURN_ON_SMART_PLUG request to '{url}' (SwitchId {plug_id}, HTTP {response.response_code} - {response.response_data})"
-            )
-
-    async def turn_off_smartplug(self, plug_id):
-        """Turn off a smart plug."""
-        url = fetch_action_endpoint(ActionEndpointType.TURN_OFF_SMART_PLUG).uri()
-        url = url + f"?switchId={plug_id}&panelId={self._panel_id}"
-        response: APIResponse = await self._post(url, None)
-        if not response.is_ok():
-            raise ApiError(
-                f"Request failure during TURN_OFF_SMART_PLUG request to '{url}' (SwitchId {plug_id}, HTTP {response.response_code} - {response.response_data})"
-            )
+            raise self._handle_exception(err=err, method="POST", _url=url) from None
 
     async def get_camera_image(self, serial_no):
         """Retrieve the latest image from a camera."""
@@ -556,7 +577,7 @@ class SectorAlarmAPI:
         if response.is_json() and response.response_data.get("ImageData"):
             image_data = base64.b64decode(response.response_data.get("ImageData"))
             return image_data
-        _LOGGER.warning("Failed to retrieve image for camera %s", serial_no)
+        _LOGGER.warning("Failed to retrieve image from Sector camera endpoint")
         return None
 
 
@@ -590,9 +611,7 @@ class UserAgentRotor:
             self._agent_list: list = self.USER_AGENTS.copy()
 
         newAgent = self._agent_list.pop()
-        _LOGGER.info(
-            "Rotating from user agent '%s' to '%s'", self._current_agent, newAgent
-        )
+        _LOGGER.debug("Rotating Sector API user agent")
         self._current_agent = newAgent
 
 
