@@ -48,7 +48,7 @@ def build_data_schema(default_email: str = "") -> vol.Schema:
 
 
 class SectorAlarmConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for Sector Alarm."""
+    """Handle a config flow for Sector Alarm Read-only."""
 
     VERSION = 2
 
@@ -162,7 +162,7 @@ class SectorAlarmConfigFlow(ConfigFlow, domain=DOMAIN):
                 elif len(self._panel_ids) == 1:
                     # Only one panel_id found, directly save it
                     return self.async_create_entry(
-                        title=f"Sector Alarm {next(iter(self._panel_ids.keys()))}",
+                        title=f"Sector Alarm Read-only {next(iter(self._panel_ids.keys()))}",
                         data={
                             CONF_EMAIL: self._email,
                             CONF_PASSWORD: self._password,
@@ -195,7 +195,7 @@ class SectorAlarmConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             # User selected a panel_id; complete the setup
             return self.async_create_entry(
-                title=f"Sector Alarm {user_input[CONF_PANEL_ID]}",
+                title=f"Sector Alarm Read-only {user_input[CONF_PANEL_ID]}",
                 data={
                     CONF_EMAIL: self._email,
                     CONF_PASSWORD: self._password,

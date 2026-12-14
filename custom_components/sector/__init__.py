@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import timedelta
 
+import voluptuous as vol
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -14,7 +16,16 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from custom_components.sector.endpoints import DataEndpointType
 
 from .client import AsyncTokenProvider, SectorAlarmAPI
-from .const import CONF_PANEL_ID, DOMAIN, PLATFORMS, RUNTIME_DATA
+from .const import (
+    CONF_DURATION,
+    CONF_PANEL_ID,
+    DATA_FAST_POLLING_COORDINATORS,
+    DOMAIN,
+    FAST_POLLING_DEFAULT_DURATION,
+    PLATFORMS,
+    RUNTIME_DATA,
+    SERVICE_ENABLE_FAST_POLLING,
+)
 from .coordinator import (
     DeviceRegistry,
     SectorAlarmConfigEntry,
@@ -23,6 +34,58 @@ from .coordinator import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+FAST_POLLING_SERVICE_SCHEMA = vol.Schema(
+    {
+        vol.Optional(CONF_DURATION, default=FAST_POLLING_DEFAULT_DURATION): vol.All(
+            vol.Coerce(int), vol.Range(min=1)
+        )
+    }
+)
+
+
+async def _async_enable_fast_polling(call: ServiceCall) -> None:
+    coordinators = call.hass.data.get(DATA_FAST_POLLING_COORDINATORS, {})
+    await asyncio.gather(
+        *(
+            coordinator.async_enable_fast_polling(call.data[CONF_DURATION])
+            for coordinator in tuple(coordinators.values())
+        )
+    )
+
+
+@callback
+def _async_register_fast_polling_service(
+    hass: HomeAssistant,
+    entry: SectorAlarmConfigEntry,
+    coordinator: SectorDeviceDataUpdateCoordinator,
+) -> None:
+    coordinators = hass.data.setdefault(DATA_FAST_POLLING_COORDINATORS, {})
+    coordinators[entry.entry_id] = coordinator
+    if not hass.services.has_service(DOMAIN, SERVICE_ENABLE_FAST_POLLING):
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_ENABLE_FAST_POLLING,
+            _async_enable_fast_polling,
+            schema=FAST_POLLING_SERVICE_SCHEMA,
+        )
+
+
+@callback
+def _async_unregister_fast_polling_service(
+    hass: HomeAssistant, entry_id: str
+) -> None:
+    coordinators = hass.data.get(DATA_FAST_POLLING_COORDINATORS)
+    if coordinators is None:
+        return
+
+    coordinators.pop(entry_id, None)
+    if coordinators:
+        return
+
+    hass.data.pop(DATA_FAST_POLLING_COORDINATORS, None)
+    if hass.services.has_service(DOMAIN, SERVICE_ENABLE_FAST_POLLING):
+        hass.services.async_remove(DOMAIN, SERVICE_ENABLE_FAST_POLLING)
 
 
 async def async_migrate_entry(
@@ -183,6 +246,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SectorAlarmConfigEntry) 
     }
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    _async_register_fast_polling_service(hass, entry, door_lock_device_coordinator)
 
     return True
 
@@ -191,4 +255,12 @@ async def async_unload_entry(
     hass: HomeAssistant, entry: SectorAlarmConfigEntry
 ) -> bool:
     """Unload a Sector Alarm config entry."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        coordinator = hass.data.get(DATA_FAST_POLLING_COORDINATORS, {}).get(
+            entry.entry_id
+        )
+        if coordinator is not None:
+            coordinator.cancel_fast_polling()
+        _async_unregister_fast_polling_service(hass, entry.entry_id)
+    return unloaded

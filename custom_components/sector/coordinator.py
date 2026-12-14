@@ -9,6 +9,7 @@ from homeassistant.components.recorder import history
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.recorder import get_instance
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -28,7 +29,7 @@ from .client import (
     LoginError,
     SectorAlarmAPI,
 )
-from .const import CONF_PANEL_ID, RUNTIME_DATA
+from .const import CONF_PANEL_ID, FAST_POLLING_INTERVAL, RUNTIME_DATA
 from .endpoints import (
     DataEndpointType,
 )
@@ -199,6 +200,42 @@ class SectorDeviceDataUpdateCoordinator(SectorBaseDataUpdateCoordinator):
         self._mandatory_endpoints = mandatory_endpoints.copy()
         self._device_registry = device_registry
         self._device_proccessor = _DeviceProcessor(self._hass, self.panel_id, self.name)
+        self._normal_update_interval = update_interval
+        self._fast_polling_active = False
+        self._fast_polling_expiry_unsub = None
+
+    async def async_enable_fast_polling(self, duration: int) -> None:
+        if duration < 1:
+            raise ValueError("Fast polling duration must be at least one second")
+
+        was_active = self._fast_polling_active
+        self._fast_polling_active = True
+        if self._fast_polling_expiry_unsub is not None:
+            self._fast_polling_expiry_unsub()
+        self._fast_polling_expiry_unsub = async_call_later(
+            self.hass, duration, self._async_end_fast_polling
+        )
+
+        if not was_active:
+            self.update_interval = FAST_POLLING_INTERVAL
+            await self.async_refresh()
+
+    async def _async_end_fast_polling(self, _now) -> None:
+        self._fast_polling_expiry_unsub = None
+        if not self._fast_polling_active:
+            return
+
+        self._fast_polling_active = False
+        self.update_interval = self._normal_update_interval
+        await self.async_refresh()
+
+    @callback
+    def cancel_fast_polling(self) -> None:
+        if self._fast_polling_expiry_unsub is not None:
+            self._fast_polling_expiry_unsub()
+            self._fast_polling_expiry_unsub = None
+        self._fast_polling_active = False
+        self.update_interval = self._normal_update_interval
 
     @callback
     def _handle_parent_update(self):

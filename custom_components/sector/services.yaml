@@ -1,0 +1,10 @@
+enable_fast_polling:
+  fields:
+    duration:
+      required: false
+      default: 90
+      selector:
+        number:
+          min: 1
+          step: 1
+          mode: box
