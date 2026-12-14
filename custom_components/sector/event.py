@@ -35,6 +35,12 @@ async def async_setup_entry(
         grouped_events = coordinator.get_processed_events()
         for device_serial in grouped_events:
             device_info = coordinator.get_device_info(device_serial)
+            if not device_info:
+                _LOGGER.warning(
+                    "Skipping event entity because device information is unavailable"
+                )
+                continue
+
             device_name = device_info["name"]
             device_model = device_info["model"]
 

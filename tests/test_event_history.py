@@ -12,7 +12,10 @@ from custom_components.sector.coordinator import (
     _DeviceProcessor,
 )
 from custom_components.sector.endpoints import DataEndpointType
-from custom_components.sector.event import SectorAlarmEvent
+from custom_components.sector.event import (
+    SectorAlarmEvent,
+    async_setup_entry as async_setup_event_entry,
+)
 from custom_components.sector.sensor import async_setup_entry
 from custom_components.sector.const import RUNTIME_DATA
 
@@ -262,6 +265,55 @@ async def test_event_attributes_are_exposed_on_existing_sensor_ids(
     lock_attrs = by_id["LOCK_lock_status"].extra_state_attributes
     assert lock_attrs["last_locked_channel"] == "Keypad"
     assert lock_attrs["last_unlocked_by"] is None
+
+
+async def test_event_entities_are_created_at_startup_from_device_registry(
+    hass: HomeAssistant,
+) -> None:
+    registry = DeviceRegistry()
+    registry.register_device(
+        {
+            "serial_no": "LOCK",
+            "name": "Front door",
+            "model": "Smart Lock",
+            "entities": {},
+        }
+    )
+    coordinator = Mock(spec=SectorDeviceDataUpdateCoordinator)
+    coordinator.data = {"device_registry": registry, "logs": {}}
+    coordinator.get_processed_events.return_value = {
+        "LOCK": {"unlock": [{"time": "2026-01-01T10:00:00+00:00"}]}
+    }
+    coordinator.get_device_info.side_effect = lambda serial: (
+        SectorDeviceDataUpdateCoordinator.get_device_info(coordinator, serial)
+    )
+    entry = Mock()
+    entry.runtime_data = {RUNTIME_DATA.DEVICE_COORDINATORS: [coordinator]}
+    entities = []
+
+    await async_setup_event_entry(hass, entry, entities.extend)
+
+    assert len(entities) == 1
+    assert entities[0].name == "Front door Event Log"
+    assert entities[0].unique_id == "Front door_event"
+
+
+async def test_event_setup_skips_missing_device_information(hass: HomeAssistant) -> None:
+    coordinator = Mock(spec=SectorDeviceDataUpdateCoordinator)
+    coordinator.data = {"device_registry": DeviceRegistry(), "logs": {}}
+    coordinator.get_processed_events.return_value = {
+        "MISSING_LOCK": {"lock": [{"time": "2026-01-01T10:00:00+00:00"}]}
+    }
+    coordinator.get_device_info.side_effect = lambda serial: (
+        SectorDeviceDataUpdateCoordinator.get_device_info(coordinator, serial)
+    )
+    entry = Mock()
+    entry.runtime_data = {RUNTIME_DATA.DEVICE_COORDINATORS: [coordinator]}
+    entities = []
+
+    await async_setup_event_entry(hass, entry, entities.extend)
+
+    assert entities == []
 
 
 def test_event_platform_reads_normalized_processor_keys() -> None:

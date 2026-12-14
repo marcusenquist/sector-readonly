@@ -329,11 +329,22 @@ class SectorDeviceDataUpdateCoordinator(SectorBaseDataUpdateCoordinator):
             self._increment_update_error_counter()
             raise UpdateFailed(str(error)) from error
 
-    def get_device_info(self, serial):
-        """Fetch device information by serial number."""
-        return self.data["devices"].get(
-            serial, {"name": "Unknown Device", "model": "Unknown Model"}
+    def get_device_info(self, serial: str) -> dict[str, Any] | None:
+        """Fetch device information by serial number from the registry."""
+        device_registry: DeviceRegistry | None = (self.data or {}).get(
+            "device_registry"
         )
+        if device_registry is None:
+            return None
+
+        device = device_registry.fetch_device(serial)
+        if not device:
+            return None
+
+        return {
+            "name": device.get("name", "Unknown Device"),
+            "model": device.get("model", "Unknown Model"),
+        }
 
     async def get_last_event_timestamp(self, device_name):
         """Get last event timestamp for a device."""

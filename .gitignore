@@ -3,6 +3,9 @@ api info.png
 sector_debug.txt
 sector_debug2.txt
 *.pyc
+.venv/
+.pytest_cache/
+__pycache__/
 # Home Assistant/runtime and local credential files
 .storage/
 .env
